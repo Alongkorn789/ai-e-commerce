@@ -85,7 +85,10 @@ Deno.serve(async (req) => {
         // Call AI
         const aiRes = await fetch(`${SUPABASE_URL}/functions/v1/chat-ai`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,
+          },
           body: JSON.stringify({ ownerId, conversationId: conv.id, message: text, channel: platform }),
         });
         const aiJson = await aiRes.json();

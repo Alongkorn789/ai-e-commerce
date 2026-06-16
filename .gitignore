@@ -1,3 +1,30 @@
+# Dependencies
+node_modules
+/dist
+/dist-ssr
+/coverage
+
+# API Keys and Secrets (CRITICAL: Do not commit secrets)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+*.env
+*.env.*
+supabase/functions/**/*.env
+
+# Supabase Local Development
+supabase/.temp/
+supabase/.branches/
+
+# Caches
+.vite
+.eslintcache
+.parcel-cache
+.turbo
+.node_repl_history
+
 # Logs
 logs
 *.log
@@ -7,16 +34,19 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
-*.local
+# OS Files
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
 
-# Editor directories and files
+# IDEs and Editors
+.idea/
 .vscode/*
 !.vscode/extensions.json
-.idea
-.DS_Store
+!.vscode/settings.json
 *.suo
 *.ntvs*
 *.njsproj

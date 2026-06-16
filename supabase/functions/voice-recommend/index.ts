@@ -71,14 +71,14 @@ ${knowledge ? `KNOWLEDGE BASE:\n${knowledge}` : ""}`;
     const user = `ลูกค้าพูดว่า: "${String(transcript).slice(-600)}"
 เลือกสินค้าที่ตรงที่สุดสูงสุด 4 รายการจาก CATALOG เท่านั้น`;
 
-    const aiRes = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+    const aiRes = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
+        "Authorization": `Bearer ${LOVABLE_API_KEY}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "google/gemini-2.5-flash",
+        model: "gemini-2.5-flash",
         messages: [
           { role: "system", content: system },
           { role: "user", content: user },

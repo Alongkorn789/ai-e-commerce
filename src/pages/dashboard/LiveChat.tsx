@@ -9,6 +9,15 @@ import { Badge } from "@/components/ui/badge";
 import { Bot, User, Send, Flame, Sparkles, Loader2, Trash2, Mic, MicOff } from "lucide-react";
 import { toast } from "sonner";
 import { useSpeechToText } from "@/hooks/use-speech-to-text";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
 
 export default function LiveChat() {
   const { t } = useTranslation();
@@ -18,7 +27,6 @@ export default function LiveChat() {
   const [msgs, setMsgs] = useState<any[]>([]);
   const [draft, setDraft] = useState("");
   const draftRef = useRef("");
-  const [aiLoading, setAiLoading] = useState(false);
 
   useEffect(() => {
     draftRef.current = draft;
@@ -42,8 +50,30 @@ export default function LiveChat() {
   const send = async (overrideText?: string) => {
     const text = (overrideText || draftRef.current).trim();
     if (!user || !active || !text) return;
+    
+    // Save to DB locally
     await supabase.from("messages").insert({ conversation_id: active.id, user_id: user.id, sender: "human", content: text });
     await supabase.from("conversations").update({ last_message: text, last_message_at: new Date().toISOString() }).eq("id", active.id);
+    
+    // Send push message to LINE if it is a LINE conversation
+    if (active.channel === "line_oa" && active.external_id) {
+      try {
+        const { error } = await supabase.functions.invoke("send-line-push", {
+          body: {
+            to: active.external_id,
+            message: text,
+            ownerId: user.id,
+          },
+        });
+        if (error) {
+          console.error("Error invoking send-line-push:", error);
+          toast.error("ส่งข้อความเข้า LINE OA ไม่สำเร็จ");
+        }
+      } catch (err) {
+        console.error("Exception invoking send-line-push:", err);
+      }
+    }
+
     setDraft("");
   };
 
@@ -58,26 +88,38 @@ export default function LiveChat() {
     },
   });
 
-  const askAI = async () => {
-    if (!user || !active) return;
-    const lastCustomer = [...msgs].reverse().find((m) => m.sender === "customer");
-    if (!lastCustomer) {
-      toast.error("ไม่พบข้อความจากลูกค้า");
-      return;
-    }
-    setAiLoading(true);
+  // Agent Assist states
+  const [isAskAIOpen, setIsAskAIOpen] = useState(false);
+  const [aiPromptInput, setAiPromptInput] = useState("");
+  const [aiResponse, setAiResponse] = useState("");
+  const [isAiThinking, setIsAiThinking] = useState(false);
+
+  const handleAskAI = async () => {
+    if (!active || !aiPromptInput.trim()) return;
+    setIsAiThinking(true);
+    setAiResponse("");
     try {
-      const { data, error } = await supabase.functions.invoke("chat-ai", {
-        body: { conversationId: active.id, message: lastCustomer.content, channel: active.channel },
+      const { data, error } = await supabase.functions.invoke("agent-assist", {
+        body: {
+          conversationId: active.id,
+          adminPrompt: aiPromptInput.trim(),
+        },
       });
       if (error) throw error;
       if (data?.error) throw new Error(data.error);
-      toast.success("AI ตอบแล้ว");
+      setAiResponse(data?.reply || "ไม่สามารถหาคำตอบได้");
     } catch (e: any) {
-      toast.error(e.message || "AI ตอบไม่ได้");
+      toast.error(e.message || "เกิดข้อผิดพลาดในการดึงข้อมูลจาก AI");
     } finally {
-      setAiLoading(false);
+      setIsAiThinking(false);
     }
+  };
+
+  const handleUseAIResponse = () => {
+    setDraft(aiResponse);
+    setIsAskAIOpen(false);
+    setAiPromptInput("");
+    setAiResponse("");
   };
 
   const removeConv = async (id: string) => {
@@ -87,6 +129,24 @@ export default function LiveChat() {
     setConvs((cs) => cs.filter((c) => c.id !== id));
     if (active?.id === id) setActive(null);
     toast.success("ลบแล้ว");
+  };
+
+  const toggleChatStatus = async () => {
+    if (!active) return;
+    const newStatus = active.status === "human_takeover" ? "active" : "human_takeover";
+    const { error } = await supabase
+      .from("conversations")
+      .update({ status: newStatus })
+      .eq("id", active.id);
+    if (error) {
+      toast.error("ไม่สามารถเปลี่ยนสถานะได้: " + error.message);
+      return;
+    }
+    setActive((prev: any) => ({ ...prev, status: newStatus }));
+    setConvs((prevConvs) =>
+      prevConvs.map((c) => (c.id === active.id ? { ...c, status: newStatus } : c))
+    );
+    toast.success(newStatus === "human_takeover" ? "เข้ารับช่วงต่อแชตแล้ว" : "คืนสิทธิ์ให้ AI ตอบแล้ว");
   };
 
   return (
@@ -123,25 +183,42 @@ export default function LiveChat() {
           ))}
         </Card>
 
-        <Card className={`md:col-span-8 bg-gradient-card border-border/50 flex flex-col ${active ? "flex" : "hidden md:flex"}`}>
+        <Card className={`md:col-span-8 bg-gradient-card border-border/50 flex flex-col h-full min-h-0 ${active ? "flex" : "hidden md:flex"}`}>
           {active ? (
             <>
-              <div className="p-4 border-b border-border/40 flex items-center justify-between">
+              <div className="p-4 border-b border-border/40 flex items-center justify-between shrink-0">
                 <div>
                   <div className="font-semibold">{active.customer_name}</div>
                   <div className="text-xs text-muted-foreground uppercase">{active.channel}</div>
                 </div>
                 <div className="flex gap-2">
-                  <Button size="sm" variant="outline" onClick={askAI} disabled={aiLoading}>
-                    {aiLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />} Ask AI
+                  <Button size="sm" variant="outline" onClick={() => setIsAskAIOpen(true)}>
+                    <Sparkles className="h-4 w-4 mr-2" /> Ask AI
                   </Button>
-                  <Button size="sm" variant="outline">{t("dash.takeover")}</Button>
+                  <Button
+                    size="sm"
+                    variant={active.status === "human_takeover" ? "default" : "outline"}
+                    onClick={toggleChatStatus}
+                    className={active.status === "human_takeover" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}
+                  >
+                    {active.status === "human_takeover" ? (
+                      <>
+                        <Bot className="h-4 w-4 mr-2" />
+                        คืนสิทธิ์ให้ AI
+                      </>
+                    ) : (
+                      <>
+                        <User className="h-4 w-4 mr-2" />
+                        Take over
+                      </>
+                    )}
+                  </Button>
                   <Button size="sm" variant="ghost" onClick={() => removeConv(active.id)} className="text-destructive hover:text-destructive hover:bg-destructive/10">
                     <Trash2 className="h-4 w-4" />
                   </Button>
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0">
                 {msgs.map((m) => {
                   const isCustomer = m.sender === "customer";
                   const isAI = m.sender === "ai";
@@ -156,7 +233,7 @@ export default function LiveChat() {
                   );
                 })}
               </div>
-              <div className="p-4 border-t border-border/40 flex gap-2">
+              <div className="p-4 border-t border-border/40 flex gap-2 shrink-0">
                 {isSupported && (
                   <Button
                     onClick={toggleListening}
@@ -174,6 +251,82 @@ export default function LiveChat() {
           ) : <div className="grid place-items-center flex-1 text-muted-foreground">Select a conversation</div>}
         </Card>
       </div>
+
+      <Dialog open={isAskAIOpen} onOpenChange={(open) => {
+        setIsAskAIOpen(open);
+        if (!open) {
+          setAiPromptInput("");
+          setAiResponse("");
+        }
+      }}>
+        <DialogContent className="sm:max-w-[600px] bg-background border-border/50">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5 text-indigo-500" />
+              Agent Assist (ผู้ช่วย AI)
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              เครื่องมือช่วยเหลือแอดมินในการดึงข้อมูลเชิงลึกและร่างข้อความตอบกลับ
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <label htmlFor="ai-prompt" className="text-sm font-medium text-muted-foreground">
+                คำสั่งหรือคำถามสำหรับ AI (เช่น "สรุปประวัติการสั่งซื้อ" หรือ "ร่างคำตอบขอโทษลูกค้า")
+              </label>
+              <Textarea
+                id="ai-prompt"
+                placeholder="พิมพ์คำสั่งที่ต้องการให้ผู้ช่วย AI ตรวจสอบหรือร่างคำตอบ..."
+                value={aiPromptInput}
+                onChange={(e) => setAiPromptInput(e.target.value)}
+                className="min-h-[100px] resize-none"
+              />
+            </div>
+
+            {isAiThinking && (
+              <div className="flex flex-col items-center justify-center py-6 gap-2 text-muted-foreground">
+                <Loader2 className="h-8 w-8 animate-spin text-primary" />
+                <span className="text-xs">กำลังวิเคราะห์ข้อมูลของร้านค้าและประมวลผลคำตอบ...</span>
+              </div>
+            )}
+
+            {!isAiThinking && aiResponse && (
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-muted-foreground">ผลลัพธ์จาก AI:</label>
+                <div className="p-4 bg-muted/50 border border-border/50 rounded-lg text-sm max-h-[250px] overflow-y-auto whitespace-pre-wrap">
+                  {aiResponse}
+                </div>
+              </div>
+            )}
+          </div>
+          <DialogFooter className="flex justify-between items-center sm:justify-between gap-2">
+            <Button
+              variant="ghost"
+              onClick={() => {
+                setIsAskAIOpen(false);
+                setAiPromptInput("");
+                setAiResponse("");
+              }}
+            >
+              ยกเลิก
+            </Button>
+            <div className="flex gap-2">
+              <Button
+                onClick={handleAskAI}
+                disabled={isAiThinking || !aiPromptInput.trim()}
+                className="bg-secondary text-secondary-foreground hover:bg-secondary/80"
+              >
+                ส่งคำถาม
+              </Button>
+              {aiResponse && !isAiThinking && (
+                <Button onClick={handleUseAIResponse} className="bg-gradient-primary">
+                  นำไปใช้ (Use this)
+                </Button>
+              )}
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

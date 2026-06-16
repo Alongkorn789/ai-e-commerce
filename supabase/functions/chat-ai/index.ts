@@ -105,7 +105,30 @@ Deno.serve(async (req) => {
     let history: { role: string; content: string }[] = [];
     let resolvedCustomerName = body.customerName;
     if (conversationId) {
-      const { data: conv } = await admin.from("conversations").select("customer_name").eq("id", conversationId).maybeSingle();
+      const { data: conv } = await admin
+        .from("conversations")
+        .select("customer_name, status")
+        .eq("id", conversationId)
+        .maybeSingle();
+
+      if (conv?.status === "human_takeover") {
+        await admin.from("messages").insert({
+          conversation_id: conversationId,
+          user_id: ownerId,
+          sender: "customer",
+          content: userMessageContent,
+        });
+        await admin
+          .from("conversations")
+          .update({
+            last_message: userMessageContent,
+            last_message_at: new Date().toISOString(),
+          })
+          .eq("id", conversationId);
+
+        return json({ reply: "", skipped: true, reason: "human_takeover_active" });
+      }
+
       if (conv?.customer_name && !resolvedCustomerName) resolvedCustomerName = conv.customer_name;
       const { data: prev } = await admin
         .from("messages")
@@ -213,6 +236,7 @@ Rules:
 - ถ้ามี PURCHASE HISTORY ให้แนะนำสินค้าเสริม/อัพเกรดที่เข้ากันกับสิ่งที่เคยซื้อ
 - Always end sales-intent replies with a clear next step (e.g. "ต้องการสั่งเลยไหมคะ?").
 - Never invent prices, stock, or order numbers.
+- หากลูกค้ามีอารมณ์โกรธ, ไม่พอใจอย่างรุนแรง, หรือพิมพ์ประโยคที่สื่อถึงความต้องการร้องเรียนหรือต้องการความช่วยเหลือจากมนุษย์ที่เหนือกว่าขอบเขตของคุณ ให้คุณตอบกลับสั้นๆ ด้วยข้อความว่า [ESCALATE] เท่านั้น
 
 ORDER CONFIRMATION PROTOCOL (สำคัญมาก):
 ${orderingEnabled ? "" : "⚠️ ฟีเจอร์ Process Order ถูกปิด — ห้ามใช้ <<ORDER:...>> marker เด็ดขาด ให้บอกลูกค้าว่าเจ้าหน้าที่จะติดต่อกลับเพื่อยืนยันออเดอร์\n"}
@@ -229,12 +253,6 @@ ${orderingEnabled ? "" : "⚠️ ฟีเจอร์ Process Order ถูก�
         sender: "customer",
         content: userMessageContent,
       });
-      // Detect human-takeover request
-      const lower = userMessageContent.toLowerCase();
-      const wantsHuman = /(คุยกับ(เจ้าหน้าที่|พนักงาน|แอดมิน|คน)|ขอ(เจ้าหน้าที่|แอดมิน|คน)|ติดต่อ(เจ้าหน้าที่|พนักงาน)|talk to (a )?(human|agent|staff|person)|speak to (a )?(human|agent))/i.test(lower);
-      const convUpdate: any = { last_message: userMessageContent, last_message_at: new Date().toISOString() };
-      if (wantsHuman) convUpdate.status = "human_takeover";
-      await admin.from("conversations").update(convUpdate).eq("id", conversationId);
     } else if (body.saveToDb !== false && body.customerName) {
       // Create conversation (widget mode)
       const { data: conv } = await admin
@@ -258,15 +276,49 @@ ${orderingEnabled ? "" : "⚠️ ฟีเจอร์ Process Order ถูก�
       }
     }
 
-    // Call Lovable AI
-    const aiRes = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+    // Process human-takeover wantsHuman logic if conversationId is resolved
+    if (conversationId) {
+      const lower = userMessageContent.toLowerCase();
+      const wantsHuman = /(คุยกับ(เจ้าหน้าที่|พนักงาน|แอดมิน|คน)|ขอ(เจ้าหน้าที่|แอดมิน|คน)|ติดต่อ(เจ้าหน้าที่|พนักงาน)|talk to (a )?(human|agent|staff|person)|speak to (a )?(human|agent))/i.test(lower);
+
+      if (wantsHuman) {
+        const takeoverMessage = "ขณะนี้ระบบได้โอนหน้าที่ให้กับแอดมินแล้วค่ะ แอดมินจะรีบตรวจสอบและตอบกลับโดยเร็วที่สุดนะคะ";
+        await admin
+          .from("conversations")
+          .update({
+            status: "human_takeover",
+            last_message: takeoverMessage,
+            last_message_at: new Date().toISOString(),
+          })
+          .eq("id", conversationId);
+
+        await admin.from("messages").insert({
+          conversation_id: conversationId,
+          user_id: ownerId,
+          sender: "ai",
+          content: takeoverMessage,
+        });
+
+        return json({ reply: takeoverMessage, conversationId });
+      }
+
+      await admin
+        .from("conversations")
+        .update({
+          last_message: userMessageContent,
+          last_message_at: new Date().toISOString(),
+        })
+        .eq("id", conversationId);
+    }
+
+    const aiRes = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${LOVABLE_API_KEY}`,
+        "Authorization": `Bearer ${LOVABLE_API_KEY}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: "google/gemini-2.5-flash",
+        model: "gemini-2.5-flash",
         messages: [
           { role: "system", content: systemPrompt },
           ...history,
@@ -286,55 +338,79 @@ ${orderingEnabled ? "" : "⚠️ ฟีเจอร์ Process Order ถูก�
     const aiJson = await aiRes.json();
     const rawReply: string = aiJson.choices?.[0]?.message?.content?.trim() || "ขออภัยค่ะ ดิฉันไม่สามารถตอบคำถามนี้ได้ในขณะนี้";
 
-    // Parse <<ORDER:name|qty>> markers → decrement stock + create order
     let reply = rawReply;
-    const orderRegex = /<<ORDER:([^|>]+)\|(\d+)>>/g;
-    const orderMatches = [...rawReply.matchAll(orderRegex)];
-    if (orderMatches.length && orderingEnabled) {
-      reply = rawReply.replace(orderRegex, "").trim();
-    } else if (orderMatches.length && !orderingEnabled) {
-      // Strip markers entirely — feature is off, do not create orders
-      reply = rawReply.replace(orderRegex, "").trim();
-    }
-    if (orderMatches.length && orderingEnabled) {
-      for (const m of orderMatches) {
-        const productName = m[1].trim();
-        const qty = parseInt(m[2], 10) || 1;
-        const { data: prod } = await admin
-          .from("products")
-          .select("id, name, price, stock")
-          .eq("user_id", ownerId)
-          .ilike("name", productName)
-          .maybeSingle();
-        if (prod && prod.stock >= qty) {
-          await admin.from("products").update({ stock: prod.stock - qty }).eq("id", prod.id);
-          await admin.from("orders").insert({
-            user_id: ownerId,
-            order_number: "#A-" + Math.floor(10000 + Math.random() * 90000),
-            customer_name: resolvedCustomerName || body.customerName || "Customer",
-            product_name: prod.name,
-            amount: Number(prod.price) * qty,
-            closed_by_ai: true,
-            channel: (body.channel as any) || "web_widget",
-          });
-        } else if (prod) {
-          reply += `\n\n(แจ้ง: สต็อก ${prod.name} ไม่พอค่ะ เหลือ ${prod.stock} ชิ้น)`;
+
+    if (rawReply.includes("[ESCALATE]")) {
+      const escalateMessage = "ขออภัยในความไม่สะดวกค่ะ ระบบได้แจ้งเรื่องให้เจ้าหน้าที่ทราบแล้ว เจ้าหน้าที่จะรีบเข้ามาดูแลคุณโดยเร็วที่สุดค่ะ";
+
+      if (conversationId) {
+        await admin
+          .from("conversations")
+          .update({
+            status: "human_takeover",
+            last_message: escalateMessage,
+            last_message_at: new Date().toISOString(),
+          })
+          .eq("id", conversationId);
+
+        await admin.from("messages").insert({
+          conversation_id: conversationId,
+          user_id: ownerId,
+          sender: "ai",
+          content: escalateMessage,
+        });
+      }
+      reply = escalateMessage;
+    } else {
+      // Parse <<ORDER:name|qty>> markers → decrement stock + create order
+      const orderRegex = /<<ORDER:([^|>]+)\|(\d+)>>/g;
+      const orderMatches = [...rawReply.matchAll(orderRegex)];
+      if (orderMatches.length && orderingEnabled) {
+        reply = rawReply.replace(orderRegex, "").trim();
+      } else if (orderMatches.length && !orderingEnabled) {
+        // Strip markers entirely — feature is off, do not create orders
+        reply = rawReply.replace(orderRegex, "").trim();
+      }
+      if (orderMatches.length && orderingEnabled) {
+        for (const m of orderMatches) {
+          const productName = m[1].trim();
+          const qty = parseInt(m[2], 10) || 1;
+          const { data: prod } = await admin
+            .from("products")
+            .select("id, name, price, stock")
+            .eq("user_id", ownerId)
+            .ilike("name", productName)
+            .maybeSingle();
+          if (prod && prod.stock >= qty) {
+            await admin.from("products").update({ stock: prod.stock - qty }).eq("id", prod.id);
+            await admin.from("orders").insert({
+              user_id: ownerId,
+              order_number: "#A-" + Math.floor(10000 + Math.random() * 90000),
+              customer_name: resolvedCustomerName || body.customerName || "Customer",
+              product_name: prod.name,
+              amount: Number(prod.price) * qty,
+              closed_by_ai: true,
+              channel: (body.channel as any) || "web_widget",
+            });
+          } else if (prod) {
+            reply += `\n\n(แจ้ง: สต็อก ${prod.name} ไม่พอค่ะ เหลือ ${prod.stock} ชิ้น)`;
+          }
         }
       }
-    }
 
-    // Save AI reply
-    if (conversationId) {
-      await admin.from("messages").insert({
-        conversation_id: conversationId,
-        user_id: ownerId,
-        sender: "ai",
-        content: reply,
-      });
-      await admin
-        .from("conversations")
-        .update({ last_message: reply, last_message_at: new Date().toISOString() })
-        .eq("id", conversationId);
+      // Save AI reply
+      if (conversationId) {
+        await admin.from("messages").insert({
+          conversation_id: conversationId,
+          user_id: ownerId,
+          sender: "ai",
+          content: reply,
+        });
+        await admin
+          .from("conversations")
+          .update({ last_message: reply, last_message_at: new Date().toISOString() })
+          .eq("id", conversationId);
+      }
     }
 
     return json({ reply, conversationId });

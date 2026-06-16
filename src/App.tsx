@@ -20,6 +20,7 @@ import VoiceAssistant from "./pages/dashboard/VoiceAssistant";
 import Analytics from "./pages/dashboard/Analytics";
 import Billing from "./pages/dashboard/Billing";
 import Admin from "./pages/dashboard/Admin";
+import DatabaseMonitor from "./pages/dashboard/DatabaseMonitor";
 import GettingStarted from "./pages/dashboard/GettingStarted";
 import ShopifyProducts from "./pages/dashboard/ShopifyProducts";
 import Products from "./pages/dashboard/Products";
@@ -56,6 +57,7 @@ const App = () => (
               <Route path="voice" element={<VoiceAssistant />} />
               <Route path="analytics" element={<Analytics />} />
               <Route path="billing" element={<Billing />} />
+              <Route path="monitor" element={<DatabaseMonitor />} />
               <Route path="admin" element={<ProtectedRoute requireAdmin><Admin /></ProtectedRoute>} />
             </Route>
             <Route path="*" element={<NotFound />} />

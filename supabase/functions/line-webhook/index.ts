@@ -53,11 +53,31 @@ Deno.serve(async (req) => {
         .maybeSingle();
 
       if (!conv) {
+        let customerName = `LINE ${lineUserId.slice(0, 6)}`;
+        try {
+          const profileRes = await fetch(`https://api.line.me/v2/bot/profile/${lineUserId}`, {
+            method: "GET",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+            },
+          });
+          if (profileRes.ok) {
+            const profile = await profileRes.json();
+            if (profile?.displayName) {
+              customerName = profile.displayName;
+            }
+          } else {
+            console.warn(`Failed to fetch LINE profile for ${lineUserId}: status ${profileRes.status}`);
+          }
+        } catch (err) {
+          console.error(`Error fetching LINE profile for ${lineUserId}:`, err);
+        }
+
         const ins = await admin
           .from("conversations")
           .insert({
             user_id: ownerId,
-            customer_name: `LINE ${lineUserId.slice(0, 6)}`,
+            customer_name: customerName,
             channel: "line_oa",
             external_id: lineUserId,
             last_message: text,
@@ -70,7 +90,10 @@ Deno.serve(async (req) => {
       // Call AI
       const aiRes = await fetch(`${SUPABASE_URL}/functions/v1/chat-ai`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")}`,
+        },
         body: JSON.stringify({
           ownerId,
           conversationId: conv.id,
@@ -79,6 +102,11 @@ Deno.serve(async (req) => {
         }),
       });
       const aiJson = await aiRes.json();
+
+      if (aiJson.skipped) {
+        return new Response("ok", { headers: corsHeaders });
+      }
+
       const reply: string = aiJson.reply || "ขออภัยค่ะ ดิฉันไม่สามารถตอบได้ในขณะนี้";
 
       // Reply via LINE
