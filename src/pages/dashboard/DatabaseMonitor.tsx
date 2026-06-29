@@ -19,6 +19,7 @@ import {
   Play,
   Pause,
   AlertCircle,
+  PhoneCall,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useDatabaseMonitorStore, LogItem } from "@/store/databaseMonitorStore";
@@ -78,7 +79,7 @@ export default function DatabaseMonitor() {
       const { table, eventType, new: newData, old: oldData } = payload;
       const activeConv = currentStore.activeConversation;
       
-      const isCustomerRelated = ["conversations", "messages", "orders"].includes(table);
+      const isCustomerRelated = ["conversations", "messages", "orders", "outbound_calls"].includes(table);
       let targetConvId: string | null = null;
       let eventTimestamp: string | null = null;
 
@@ -89,6 +90,10 @@ export default function DatabaseMonitor() {
           targetConvId = row.id;
           eventTimestamp = row.last_message_at || row.created_at;
         } else if (table === "messages") {
+          const row = eventType === "DELETE" ? oldData : newData;
+          targetConvId = row.conversation_id;
+          eventTimestamp = row.created_at;
+        } else if (table === "outbound_calls") {
           const row = eventType === "DELETE" ? oldData : newData;
           targetConvId = row.conversation_id;
           eventTimestamp = row.created_at;
@@ -152,6 +157,8 @@ export default function DatabaseMonitor() {
           shouldLog = true;
         } else if (table === "messages" && targetConvId === finalActiveConv.id) {
           shouldLog = true;
+        } else if (table === "outbound_calls" && targetConvId === finalActiveConv.id) {
+          shouldLog = true;
         } else if (table === "orders") {
           const eventCustomerName = eventType === "DELETE" ? oldData.customer_name : newData.customer_name;
           if (eventCustomerName && eventCustomerName.toLowerCase() === finalActiveConv.customer_name?.toLowerCase()) {
@@ -207,6 +214,7 @@ export default function DatabaseMonitor() {
       "profiles",
       "bot_features",
       "notifications",
+      "outbound_calls",
     ];
 
     tables.forEach((t) => {
@@ -248,6 +256,8 @@ export default function DatabaseMonitor() {
       case "products":
       case "orders":
         return <Database className="h-3.5 w-3.5 text-indigo-400" />;
+      case "outbound_calls":
+        return <PhoneCall className="h-3.5 w-3.5 text-green-400" />;
       default:
         return <Activity className="h-3.5 w-3.5 text-purple-400" />;
     }
@@ -279,6 +289,8 @@ export default function DatabaseMonitor() {
       }
       case "conversations":
         return `ลูกค้า: ${d.customer_name} | ล่าสุด: "${d.last_message?.slice(0, 40)}" | ช่องทาง: ${d.channel || "-"}`;
+      case "outbound_calls":
+        return `📞 โทรออก (Voice AI): สถานะ ${d.status} | สรุป: ${d.summary ? d.summary.slice(0, 50) + "..." : "กำลังดำเนินการ..."}`;
       case "orders":
         return `ออเดอร์: ${d.product_name} | ราคา: ฿${d.amount} | สถานะ: ${d.status || "รอดำเนินการ"}`;
       case "products":
@@ -480,7 +492,7 @@ export default function DatabaseMonitor() {
                   supabase_live_stream.log
                 </span>
               </div>
-              
+
               <div className="flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full inline-block animate-ping ${isListening ? "bg-emerald-400" : "bg-zinc-600"}`}></span>
                 <span className="text-zinc-500 text-[10px] font-sans">
